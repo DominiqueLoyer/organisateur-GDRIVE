@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Générateur de Portfolio de Code avec IA</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        #drop-zone { border: 4px dashed #cbd5e1; transition: border-color 0.3s, background-color 0.3s; }
+        #drop-zone.drag-over { border-color: #2563eb; background-color: #eff6ff; }
+        #output-html { font-family: 'Courier New', Courier, monospace; font-size: 14px; }
+        .loader { border-top-color: #3498db; animation: spin 1s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-gray-100 font-sans text-gray-800">
+
+    <div class="container mx-auto p-4 md:p-8">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl md:text-4xl font-bold text-gray-900">Générateur de Portfolio avec IA</h1>
+            <p class="text-lg text-gray-600 mt-2">L'IA génère automatiquement les descriptions de vos codes.</p>
+        </header>
+
+        <!-- Étape 1: Clé API -->
+        <div class="mb-8 bg-white p-6 rounded-lg shadow-md">
+            <label for="api-key" class="block text-lg font-semibold text-gray-800 mb-2">Clé API Google AI</label>
+            <input type="password" id="api-key" class="w-full p-2 border rounded-lg" placeholder="Collez votre clé API ici (obtenue sur Google AI Studio)">
+            <p class="text-sm text-gray-500 mt-2">Votre clé est utilisée uniquement dans votre navigateur et n'est jamais sauvegardée.</p>
+        </div>
+
+        <!-- Étape 2: Zone de dépôt -->
+        <div id="drop-zone" class="w-full rounded-lg p-8 text-center bg-white shadow-md mb-8">
+            <div id="drop-message-container">
+                <p id="drop-message" class="text-xl text-gray-500">Glissez tous vos fichiers de code ici</p>
+                <p id="ai-status" class="text-md text-blue-600 h-6"></p>
+            </div>
+            <div id="preview-container" class="mt-4 text-left"></div>
+        </div>
+
+        <!-- Étape 3: Bouton de génération -->
+        <div class="text-center mb-8">
+            <button id="generate-btn" class="bg-blue-600 text-white font-bold py-3 px-6 rounded-lg shadow-lg hover:bg-blue-700 transition disabled:bg-gray-400" disabled>
+                Générer le HTML du Portfolio
+            </button>
+        </div>
+
+        <!-- Étape 4: Zone de résultat -->
+        <div id="result-container" class="hidden">
+            <h2 class="text-2xl font-semibold mb-4">Code HTML généré :</h2>
+            <div class="relative">
+                <textarea id="output-html" class="w-full h-96 p-4 border rounded-lg bg-gray-900 text-white" readonly></textarea>
+                <button id="copy-btn" class="absolute top-2 right-2 bg-gray-700 text-white py-1 px-3 rounded hover:bg-gray-600">Copier</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Références aux éléments du DOM ---
+        const apiKeyInput = document.getElementById('api-key');
+        const dropZone = document.getElementById('drop-zone');
+        const dropMessage = document.getElementById('drop-message');
+        const aiStatus = document.getElementById('ai-status');
+        const previewContainer = document.getElementById('preview-container');
+        const generateBtn = document.getElementById('generate-btn');
+        const resultContainer = document.getElementById('result-container');
+        const outputHtml = document.getElementById('output-html');
+        const copyBtn = document.getElementById('copy-btn');
+
+        let processedFiles = [];
+
+        // --- Gestion du Glisser-Déposer ---
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, e => { e.preventDefault(); e.stopPropagation(); }, false);
+        });
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropZone.addEventListener(eventName, () => dropZone.classList.add('drag-over'), false);
+        });
+        ['dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, () => dropZone.classList.remove('drag-over'), false);
+        });
+
+        dropZone.addEventListener('drop', handleDrop, false);
+
+        function handleDrop(e) {
+            const apiKey = apiKeyInput.value.trim();
+            if (!apiKey) {
+                alert("Veuillez d'abord entrer votre clé API Google AI.");
+                return;
+            }
+            const files = Array.from(e.dataTransfer.files);
+            if (files.length === 0) return;
+
+            // AMÉLIORATION : Filtrer les fichiers pour n'accepter que les fichiers de code
+            const allowedExtensions = ['py', 'ipynb', 'js', 'ts', 'html', 'css', 'scss', 'json', 'xml', 'yaml', 'yml', 'md', 'sh', 'java', 'c', 'cpp', 'cs', 'go', 'php', 'rb', 'swift', 'kt', 'txt'];
+            const filteredFiles = files.filter(file => {
+                const fileName = file.name;
+                if (!fileName.includes('.')) return false; // Ignorer les fichiers sans extension
+                const extension = fileName.split('.').pop().toLowerCase();
+                return allowedExtensions.includes(extension);
+            });
+
+            if (filteredFiles.length !== files.length) {
+                const skippedCount = files.length - filteredFiles.length;
+                alert(`${skippedCount} fichier(s) ont été ignorés car leur type n'est pas supporté (ex: images, documents). Seuls les fichiers de code sont acceptés.`);
+            }
+
+            if (filteredFiles.length === 0) {
+                dropMessage.textContent = "Aucun fichier de code valide n'a été trouvé.";
+                return;
+            }
+
+            dropMessage.textContent = "Préparation des fichiers...";
+            previewContainer.innerHTML = '';
+            processedFiles = [];
+            generateBtn.disabled = true;
+
+            // Lancer le traitement de la file d'attente avec les fichiers filtrés
+            processQueue(filteredFiles, 0, apiKey);
+        }
+
+        // Traitement un par un pour ne pas geler le navigateur
+        async function processQueue(files, index, apiKey) {
+            // Condition d'arrêt : tous les fichiers ont été traités
+            if (index >= files.length) {
+                dropMessage.textContent = `${processedFiles.length} fichier(s) prêt(s) à être généré(s).`;
+                aiStatus.textContent = "Analyse terminée !";
+                if (processedFiles.length > 0) {
+                    generateBtn.disabled = false;
+                }
+                return;
+            }
+
+            const file = files[index];
+            aiStatus.textContent = `Analyse par l'IA en cours... (${index + 1}/${files.length}) - ${file.name}`;
+
+            try {
+                const content = await file.text();
+                await processFile(file, content, apiKey);
+            } catch (error) {
+                console.error(`Erreur lors du traitement du fichier ${file.name}:`, error);
+                previewContainer.innerHTML += `<p class="text-sm text-red-600">✗ Erreur avec ${file.name}</p>`;
+            }
+
+            // Planifier le prochain fichier après une pause pour éviter de surcharger l'API
+            setTimeout(() => processQueue(files, index + 1, apiKey), 1200);
+        }
+
+
+        async function processFile(file, content, apiKey) {
+            const fileName = file.name;
+            const fileExtension = fileName.split('.').pop().toLowerCase();
+            let language = 'plaintext';
+            const langMap = { py: 'python', js: 'javascript', html: 'xml', css: 'css', ipynb: 'python' };
+            language = langMap[fileExtension] || 'plaintext';
+
+            let codeToDisplay = content;
+            if (fileExtension === 'ipynb') {
+                try {
+                    const notebook = JSON.parse(content);
+                    codeToDisplay = notebook.cells
+                        .filter(cell => cell.cell_type === 'code')
+                        .map(cell => cell.source.join(''))
+                        .join('\n\n# --- Nouvelle Cellule ---\n\n');
+                } catch (error) {
+                    codeToDisplay = "ERREUR: Impossible de lire ce fichier .ipynb.";
+                }
+            }
+
+            const lineCount = codeToDisplay.split('\n').length;
+            const aiResponse = await generateDescriptionWithAI(codeToDisplay, apiKey);
+            const escapedCode = codeToDisplay.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            
+            processedFiles.push({ name: fileName, lang: language, code: escapedCode, description: aiResponse.description, keywords: aiResponse.keywords, lineCount: lineCount });
+            previewContainer.innerHTML += `<p class="text-sm text-green-600">✓ ${fileName} analysé avec succès.</p>`;
+        }
+
+        async function generateDescriptionWithAI(code, apiKey) {
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+            const prompt = `Analyse le code suivant. Réponds uniquement en JSON avec les clés "description" et "keywords".
+            - "description": Une phrase concise en français qui résume le but du code.
+            - "keywords": Une chaîne de 5 mots-clés pertinents en français, séparés par des virgules.
+            
+            Code:\n\n\`\`\`\n${code.substring(0, 30000)}\n\`\`\``;
+
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                });
+
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    console.error("Erreur API:", errorData);
+                    throw new Error(`Erreur API: ${response.statusText}`);
+                }
+
+                const data = await response.json();
+                if (!data.candidates || data.candidates.length === 0) {
+                     return { description: "L'IA n'a pas pu générer de description (réponse vide).", keywords: "N/A" };
+                }
+                const textResponse = data.candidates[0].content.parts[0].text;
+                
+                const jsonMatch = textResponse.match(/\{[\s\S]*\}/);
+                if (jsonMatch) {
+                    return JSON.parse(jsonMatch[0]);
+                }
+                return { description: "L'IA n'a pas pu générer de description (format invalide).", keywords: "N/A" };
+
+            } catch (error) {
+                console.error("Erreur lors de l'appel à l'API Gemini:", error);
+                return { description: "Erreur lors de la génération de la description.", keywords: "erreur, api" };
+            }
+        }
+
+        // --- Génération du HTML ---
+        generateBtn.addEventListener('click', () => {
+            processedFiles.sort((a, b) => b.lineCount - a.lineCount);
+            const finalHtml = generatePortfolioHtml(processedFiles);
+            outputHtml.value = finalHtml;
+            resultContainer.classList.remove('hidden');
+            window.scrollTo({ top: resultContainer.offsetTop, behavior: 'smooth' });
+        });
+
+        function generatePortfolioHtml(files) {
+            const articles = files.map(file => {
+                return `
+            <!-- Bloc pour ${file.name} (${file.lineCount} lignes) -->
+            <article class="bg-white rounded-lg shadow-lg overflow-hidden">
+                <header class="p-5 bg-gray-800 text-white">
+                    <h2 class="text-2xl font-semibold">${file.name}</h2>
+                    <p class="text-gray-300 mt-1">${file.description}</p>
+                    <p class="text-xs text-gray-400 mt-2">Mots-clés: ${file.keywords}</p>
+                </header>
+                <div class="p-5">
+                    <pre><code class="language-${file.lang}">${file.code}</code></pre>
+                </div>
+                <footer class="bg-gray-50 border-t border-gray-200 p-5">
+                    <h3 class="font-semibold text-gray-700">Pour citer ce code :</h3>
+                    <div class="mt-2 text-sm text-gray-600 bg-gray-100 p-3 rounded-md">
+                        <p>Loyer, Dominique. (2024). <em>${file.name}</em> [Code source]. Repris de https://dominiqueloyer.github.io/Codes.html</p>
+                    </div>
+                </footer>
+            </article>`;
+            }).join('\n\n\n');
+
+            return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Portfolio de Codes | Dominique Loyer</title>
+    <script src="https://cdn.tailwindcss.com"><\/script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"><\/script>
+    <style> pre code.hljs { white-space: pre-wrap; word-break: break-all; } </style>
+</head>
+<body class="bg-gray-100 font-sans text-gray-800">
+    <div class="container mx-auto p-4 md:p-8">
+        <header class="text-center mb-12">
+            <h1 class="text-4xl md:text-5xl font-bold text-gray-900">Portfolio de Codes</h1>
+            <p class="text-lg text-gray-600 mt-2">Une collection de mes projets partagés publiquement.</p>
+        </header>
+        <main class="space-y-12">
+${articles}
+        </main>
+    </div>
+    <script> hljs.highlightAll(); <\/script>
+</body>
+</html>`;
+        }
+        
+        // --- Bouton Copier ---
+        copyBtn.addEventListener('click', () => {
+            outputHtml.select();
+            document.execCommand('copy');
+            copyBtn.textContent = 'Copié !';
+            setTimeout(() => { copyBtn.textContent = 'Copier'; }, 2000);
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Organisateur de Google Docs</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .loader {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #3498db;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        .summary-content {
+            white-space: pre-wrap;
+        }
+        #error-message {
+            display: none;
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1000;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+
+    <!-- Error Message Display -->
+    <div id="error-message" class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded-lg shadow-lg" role="alert">
+        <strong class="font-bold">Erreur:</strong>
+        <span id="error-text" class="block sm:inline"></span>
+    </div>
+
+    <div class="container mx-auto p-4 md:p-8 max-w-4xl">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl md:text-4xl font-bold text-gray-900">Organisateur de Google Docs</h1>
+            <p class="mt-2 text-gray-600">Connectez-vous à votre compte Google pour analyser, résumer et dédoublonner vos documents.</p>
+        </header>
+
+        <!-- Step 1: Authentication -->
+        <div id="auth-section" class="bg-white p-6 rounded-lg shadow-md text-center">
+            <h2 class="text-2xl font-semibold mb-4">Étape 1: Connexion</h2>
+            <p class="mb-4 text-gray-600">Veuillez autoriser l'accès à votre Google Drive pour que nous puissions lire vos documents. Nous ne demanderons qu'un accès en lecture seule.</p>
+            <button id="authorize_button" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-lg transition duration-300 inline-flex items-center" disabled>
+                <i class="fab fa-google mr-2"></i> Se connecter avec Google
+            </button>
+            <button id="signout_button" class="hidden bg-red-500 hover:bg-red-600 text-white font-bold py-3 px-6 rounded-lg transition duration-300 ml-4">
+                Se déconnecter
+            </button>
+        </div>
+
+        <!-- Step 2: Analysis & Results -->
+        <div id="analysis-section" class="hidden mt-8">
+            <div id="loading-section" class="text-center p-6 bg-white rounded-lg shadow-md">
+                <div class="loader mx-auto"></div>
+                <p class="mt-4 text-lg font-semibold text-gray-700">Analyse de vos documents en cours...</p>
+                <p id="progress-text" class="text-gray-500">Cela peut prendre quelques minutes si vous avez beaucoup de fichiers.</p>
+            </div>
+
+            <div id="results-section" class="hidden">
+                <h2 class="text-2xl font-semibold mb-4 text-center">Résultats de l'analyse</h2>
+                
+                <!-- Unique Documents -->
+                <div id="unique-docs-container">
+                    <h3 class="text-xl font-bold mb-3 text-green-700 border-b-2 border-green-200 pb-2">Documents Uniques</h3>
+                    <div id="unique-docs-list" class="space-y-4">
+                        <!-- Unique docs will be injected here -->
+                    </div>
+                </div>
+
+                <!-- Duplicate Documents -->
+                <div id="duplicate-docs-container" class="mt-8">
+                    <h3 class="text-xl font-bold mb-3 text-orange-700 border-b-2 border-orange-200 pb-2">Ensembles de Doublons</h3>
+                     <p class="mb-4 text-gray-600">Pour chaque groupe, nous suggérons de conserver le document le plus récent et de supprimer les autres.</p>
+                    <div id="duplicate-docs-list" class="space-y-6">
+                        <!-- Duplicate sets will be injected here -->
+                    </div>
+                </div>
+                 <div id="no-docs-found" class="hidden text-center p-6 bg-white rounded-lg shadow-md">
+                    <p class="text-gray-600">Aucun document Google Docs n'a été trouvé dans votre Drive.</p>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script type="text/javascript">
+        // Use your own API key and Client ID from Google Cloud Console
+        const API_KEY = "AIzaSyAwfixY6ORIrWtcdbrcu-ES1i1bGDuxtQ8"; // You need to provide a Google API Key
+        const CLIENT_ID = "450878203416-q6m63ahd6p65qo4811935km4nb0qrmnu.apps.googleusercontent.com"; // You need to provide a Google OAuth 2.0 Client ID
+
+        const DISCOVERY_DOCS = ["https://www.googleapis.com/discovery/v1/apis/drive/v3/rest"];
+        const SCOPES = 'https://www.googleapis.com/auth/drive.readonly';
+
+        let tokenClient;
+        let gapiInited = false;
+        let gisInited = false;
+
+        const authorizeButton = document.getElementById('authorize_button');
+        const signoutButton = document.getElementById('signout_button');
+        const authSection = document.getElementById('auth-section');
+        const analysisSection = document.getElementById('analysis-section');
+        const loadingSection = document.getElementById('loading-section');
+        const resultsSection = document.getElementById('results-section');
+        const progressText = document.getElementById('progress-text');
+        
+        const uniqueDocsList = document.getElementById('unique-docs-list');
+        const duplicateDocsList = document.getElementById('duplicate-docs-list');
+        const uniqueDocsContainer = document.getElementById('unique-docs-container');
+        const duplicateDocsContainer = document.getElementById('duplicate-docs-container');
+        const noDocsFound = document.getElementById('no-docs-found');
+        
+        const errorMessageDiv = document.getElementById('error-message');
+        const errorTextSpan = document.getElementById('error-text');
+
+        function showError(message) {
+            errorTextSpan.textContent = message;
+            errorMessageDiv.style.display = 'block';
+            setTimeout(() => {
+                errorMessageDiv.style.display = 'none';
+            }, 5000); // Hide after 5 seconds
+        }
+
+        function gapiLoaded() {
+            gapi.load('client', initializeGapiClient);
+        }
+
+        async function initializeGapiClient() {
+            try {
+                await gapi.client.init({
+                    apiKey: API_KEY,
+                    discoveryDocs: DISCOVERY_DOCS,
+                });
+                gapiInited = true;
+                maybeEnableButtons();
+            } catch (error) {
+                console.error("Erreur d'initialisation de GAPI:", error);
+                showError("Erreur d'initialisation de l'API Google. Vérifiez la clé API et la configuration de la console.");
+            }
+        }
+
+        function gisLoaded() {
+            try {
+                tokenClient = google.accounts.oauth2.initTokenClient({
+                    client_id: CLIENT_ID,
+                    scope: SCOPES,
+                    callback: '', // defined later
+                });
+                gisInited = true;
+                maybeEnableButtons();
+            } catch (error) {
+                console.error("Erreur d'initialisation de GIS:", error);
+                showError("Erreur d'initialisation de l'authentification Google. Vérifiez l'ID Client.");
+            }
+        }
+
+        function maybeEnableButtons() {
+            if (gapiInited && gisInited) {
+                authorizeButton.disabled = false;
+            }
+        }
+
+        authorizeButton.onclick = handleAuthClick;
+        signoutButton.onclick = handleSignoutClick;
+
+        function handleAuthClick() {
+             if (!API_KEY || !CLIENT_ID) {
+                showError("L'API Key et le Client ID de Google doivent être configurés dans le code.");
+                return;
+            }
+            
+            try {
+                tokenClient.callback = async (resp) => {
+                    if (resp.error !== undefined) {
+                        console.error("Erreur d'authentification:", resp);
+                        showError(`Erreur d'authentification: ${resp.error}. Veuillez réessayer.`);
+                        return;
+                    }
+                    document.getElementById('signout_button').style.display = 'inline-block';
+                    document.getElementById('authorize_button').style.display = 'none';
+                    authSection.classList.add('hidden');
+                    analysisSection.classList.remove('hidden');
+                    await listDocs();
+                };
+
+                if (gapi.client.getToken() === null) {
+                    tokenClient.requestAccessToken({prompt: 'consent'});
+                } else {
+                    tokenClient.requestAccessToken({prompt: ''});
+                }
+            } catch (error) {
+                console.error("Erreur lors de la tentative d'authentification:", error);
+                showError("Une erreur s'est produite lors du lancement de l'authentification.");
+            }
+        }
+
+        function handleSignoutClick() {
+            const token = gapi.client.getToken();
+            if (token !== null) {
+                google.accounts.oauth2.revoke(token.access_token);
+                gapi.client.setToken('');
+                document.getElementById('signout_button').style.display = 'none';
+                document.getElementById('authorize_button').style.display = 'inline-block';
+                authSection.classList.remove('hidden');
+                analysisSection.classList.add('hidden');
+                resultsSection.classList.add('hidden');
+                uniqueDocsList.innerHTML = '';
+                duplicateDocsList.innerHTML = '';
+            }
+        }
+
+        async function listDocs() {
+            loadingSection.style.display = 'block';
+            resultsSection.style.display = 'none';
+            
+            let documents = [];
+            let pageToken = null;
+            try {
+                do {
+                    const response = await gapi.client.drive.files.list({
+                        'q': "mimeType='application/vnd.google-apps.document' and trashed=false",
+                        'pageSize': 100,
+                        'fields': 'nextPageToken, files(id, name, modifiedTime, webViewLink)',
+                        'pageToken': pageToken,
+                    });
+                    documents = documents.concat(response.result.files);
+                    pageToken = response.result.nextPageToken;
+                } while (pageToken);
+
+                if (documents.length === 0) {
+                    loadingSection.style.display = 'none';
+                    resultsSection.style.display = 'block';
+                    noDocsFound.style.display = 'block';
+                    uniqueDocsContainer.style.display = 'none';
+                    duplicateDocsContainer.style.display = 'none';
+                    return;
+                }
+
+                await processDocuments(documents);
+
+            } catch (err) {
+                console.error("Erreur lors de la récupération des documents:", err);
+                progressText.innerText = `Erreur: ${err.result.error.message}`;
+                showError(`Erreur lors de la récupération des documents: ${err.result.error.message}`);
+            }
+        }
+        
+        async function processDocuments(docs) {
+            const contentMap = new Map();
+            let processedCount = 0;
+
+            for (const doc of docs) {
+                progressText.innerText = `Lecture du document ${processedCount + 1} sur ${docs.length}: ${doc.name}`;
+                try {
+                    const res = await gapi.client.drive.files.export({
+                        fileId: doc.id,
+                        mimeType: 'text/plain'
+                    });
+                    
+                    const content = res.body;
+                    if (contentMap.has(content)) {
+                        contentMap.get(content).push(doc);
+                    } else {
+                        contentMap.set(content, [doc]);
+                    }
+                } catch (error) {
+                    console.error(`Impossible de lire le document ${doc.name} (ID: ${doc.id})`, error);
+                }
+                processedCount++;
+            }
+            
+            displayResults(contentMap, docs.length);
+        }
+
+        async function displayResults(contentMap, totalDocs) {
+            progressText.innerText = "Génération des résumés...";
+            uniqueDocsList.innerHTML = '';
+            duplicateDocsList.innerHTML = '';
+            
+            let uniqueCount = 0;
+            let duplicateSetCount = 0;
+
+            for (const [content, docs] of contentMap.entries()) {
+                let summary = 'Résumé non disponible.';
+                if (content.trim().length > 10) { // Only summarize if there's enough content
+                    try {
+                        summary = await getSummary(content);
+                    } catch (e) {
+                        console.error("Erreur lors de la génération du résumé", e);
+                        summary = "Impossible de générer le résumé.";
+                    }
+                } else if (content.trim().length > 0) {
+                    summary = "Le document contient très peu de texte.";
+                } else {
+                    summary = "Le document est vide.";
+                }
+
+                if (docs.length === 1) {
+                    // Unique document
+                    uniqueCount++;
+                    const doc = docs[0];
+                    const card = createDocCard(doc, summary, 'unique');
+                    uniqueDocsList.appendChild(card);
+                } else {
+                    // Duplicate set
+                    duplicateSetCount++;
+                    docs.sort((a, b) => new Date(b.modifiedTime) - new Date(a.modifiedTime));
+                    const setToKeep = docs[0];
+                    const setToDiscard = docs.slice(1);
+
+                    const duplicateSetElement = document.createElement('div');
+                    duplicateSetElement.className = 'p-4 border rounded-lg bg-white shadow-sm';
+                    
+                    const summaryElement = document.createElement('div');
+                    summaryElement.className = 'mb-4 p-3 bg-gray-100 rounded-md';
+                    summaryElement.innerHTML = `<h4 class="font-semibold text-gray-800">Résumé Commun</h4><p class="text-sm text-gray-600 summary-content">${summary}</p>`;
+                    duplicateSetElement.appendChild(summaryElement);
+
+                    const toKeepElement = document.createElement('div');
+                    toKeepElement.innerHTML = `<h5 class="font-semibold text-green-600 mb-2"><i class="fas fa-check-circle mr-2"></i>À conserver (le plus récent)</h5>`;
+                    toKeepElement.appendChild(createDocCard(setToKeep, null, 'keep'));
+                    duplicateSetElement.appendChild(toKeepElement);
+
+                    const toDiscardElement = document.createElement('div');
+                    toDiscardElement.className = 'mt-4';
+                    toDiscardElement.innerHTML = `<h5 class="font-semibold text-red-600 mb-2"><i class="fas fa-trash-alt mr-2"></i>Doublons à supprimer</h5>`;
+                    const discardList = document.createElement('div');
+                    discardList.className = 'space-y-2';
+                    setToDiscard.forEach(doc => {
+                        discardList.appendChild(createDocCard(doc, null, 'discard'));
+                    });
+                    toDiscardElement.appendChild(discardList);
+                    duplicateSetElement.appendChild(toDiscardElement);
+                    
+                    duplicateDocsList.appendChild(duplicateSetElement);
+                }
+            }
+
+            loadingSection.style.display = 'none';
+            resultsSection.style.display = 'block';
+            
+            if (uniqueCount === 0) uniqueDocsContainer.style.display = 'none';
+            else uniqueDocsContainer.style.display = 'block';
+
+            if (duplicateSetCount === 0) duplicateDocsContainer.style.display = 'none';
+            else duplicateDocsContainer.style.display = 'block';
+
+             if (uniqueCount === 0 && duplicateSetCount === 0 && totalDocs > 0) {
+                noDocsFound.innerHTML = `<p class="text-gray-600">Tous vos documents sont vides ou n'ont pas pu être lus.</p>`;
+                noDocsFound.style.display = 'block';
+            }
+        }
+
+        function createDocCard(doc, summary, type) {
+            const card = document.createElement('div');
+            let bgColor = 'bg-white';
+            if (type === 'keep') bgColor = 'bg-green-50';
+            if (type === 'discard') bgColor = 'bg-red-50';
+
+            card.className = `p-3 border rounded-md shadow-sm flex items-start space-x-4 ${bgColor}`;
+            
+            let icon = '<i class="far fa-file-alt text-blue-500 text-xl mt-1"></i>';
+            if (type === 'keep') icon = '<i class="far fa-file-alt text-green-600 text-xl mt-1"></i>';
+            if (type === 'discard') icon = '<i class="far fa-file-alt text-red-600 text-xl mt-1"></i>';
+
+            card.innerHTML = `
+                <div>${icon}</div>
+                <div class="flex-grow">
+                    <a href="${doc.webViewLink}" target="_blank" class="font-semibold text-blue-700 hover:underline">${doc.name}</a>
+                    <p class="text-xs text-gray-500">Dernière modification: ${new Date(doc.modifiedTime).toLocaleString('fr-FR')}</p>
+                    ${summary ? `<div class="mt-2 text-sm text-gray-700 summary-content">${summary}</div>` : ''}
+                </div>
+            `;
+            return card;
+        }
+
+        async function getSummary(text) {
+            const geminiApiKey = ""; // If you want to use models other than gemini-2.5-flash-preview-05-20, provide an API key here. Otherwise, leave this as-is.
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${geminiApiKey}`;
+            
+            const prompt = `Résume le texte suivant en deux ou trois phrases maximum. Sois concis et clair. Le texte provient d'un document personnel. Voici le texte:\n\n"${text.substring(0, 8000)}"`;
+
+            const payload = {
+                contents: [{
+                    parts: [{ text: prompt }]
+                }]
+            };
+
+            try {
+                 const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    const errorBody = await response.json();
+                    console.error("Erreur de l'API Gemini:", errorBody);
+                    throw new Error(`La requête API a échoué avec le statut ${response.status}`);
+                }
+                
+                const result = await response.json();
+                if (result.candidates && result.candidates.length > 0 &&
+                    result.candidates[0].content && result.candidates[0].content.parts &&
+                    result.candidates[0].content.parts.length > 0) {
+                    return result.candidates[0].content.parts[0].text;
+                } else {
+                    return "Le résumé n'a pas pu être généré.";
+                }
+            } catch (error) {
+                console.error("Erreur de fetch vers l'API Gemini:", error);
+                throw error;
+            }
+        }
+
+    </script>
+    <!-- The gapiLoaded and gisLoaded functions are called by the Google scripts -->
+    <script async defer src="https://apis.google.com/js/api.js" onload="gapiLoaded()"></script>
+    <script async defer src="https://accounts.google.com/gsi/client" onload="gisLoaded()"></script>
+
+</body>
+</html>
